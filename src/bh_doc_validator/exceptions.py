@@ -21,5 +21,13 @@ class RunNotFoundError(ValidatorError):
     """Raised when a requested validation run does not exist."""
 
 
+class ValidationResultNotFoundError(ValidatorError):
+    """Raised when a requested persisted validation result does not exist."""
+
+
+class ReviewNotRequiredError(ValidatorError):
+    """Raised when a disposition targets a result without human review."""
+
+
 class IdempotencyConflictError(ValidatorError):
     """Raised when an idempotency key is reused for a different request."""

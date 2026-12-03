@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -132,8 +133,95 @@ def test_post_sample_persists_run_results_and_exceptions(
     assert exceptions_response.status_code == 200
     assert exceptions_response.json()["total"] == 8
     assert all(item["is_exception"] for item in exceptions_response.json()["items"])
+    assert isinstance(results_response.json()["items"][0]["result_order"], int)
     assert isinstance(results_response.json()["items"][0]["matched_note_count"], int)
     assert isinstance(results_response.json()["items"][0]["requires_review"], bool)
+
+
+def test_review_dispositions_append_auditable_history(
+    api_client: TestClient, sample_payload: dict[str, object]
+) -> None:
+    run = api_client.post("/api/v1/runs", json=sample_payload).json()
+    run_id = run["run_id"]
+    results = api_client.get(f"/api/v1/runs/{run_id}/results").json()["items"]
+    review_result = next(item for item in results if item["requires_review"])
+    result_order = review_result["result_order"]
+    endpoint = f"/api/v1/runs/{run_id}/results/{result_order}/dispositions"
+    payload = {
+        "decision_type": "follow_up_requested",
+        "reviewer_alias": "  qa-reviewer  ",
+        "rationale": "  Confirm the provider assignment before follow-up.  ",
+        "follow_up_status": "open",
+    }
+
+    first = api_client.post(endpoint, json=payload)
+    second = api_client.post(
+        endpoint,
+        json={
+            "decision_type": "escalated",
+            "reviewer_alias": "safety-lead",
+            "rationale": "Escalated because the ambiguity remains unresolved.",
+            "follow_up_status": "open",
+        },
+    )
+    history = api_client.get(endpoint)
+
+    assert first.status_code == 201
+    first_body = first.json()
+    assert UUID(first_body["disposition_id"])
+    assert first_body["run_id"] == run_id
+    assert first_body["result_order"] == result_order
+    assert first_body["reviewer_alias"] == "qa-reviewer"
+    assert first_body["rationale"] == "Confirm the provider assignment before follow-up."
+    assert datetime.fromisoformat(first_body["created_at"].replace("Z", "+00:00")).tzinfo == timezone.utc
+    assert first.headers["location"] == f"{endpoint}/{first_body['disposition_id']}"
+    assert second.status_code == 201
+    assert history.status_code == 200
+    assert [item["disposition_id"] for item in history.json()["items"]] == [
+        first_body["disposition_id"],
+        second.json()["disposition_id"],
+    ]
+    assert api_client.get(f"/api/v1/runs/{run_id}/results").json()["items"] == results
+
+
+def test_review_disposition_rejects_invalid_targets_and_fields(
+    api_client: TestClient, sample_payload: dict[str, object]
+) -> None:
+    run = api_client.post("/api/v1/runs", json=sample_payload).json()
+    run_id = run["run_id"]
+    results = api_client.get(f"/api/v1/runs/{run_id}/results").json()["items"]
+    review_order = next(item["result_order"] for item in results if item["requires_review"])
+    nonreview_order = next(item["result_order"] for item in results if not item["requires_review"])
+    endpoint = f"/api/v1/runs/{run_id}/results/{review_order}/dispositions"
+    valid_payload = {
+        "decision_type": "acknowledged",
+        "reviewer_alias": "qa-reviewer",
+        "rationale": "Reviewed the deterministic evidence.",
+        "follow_up_status": "not_required",
+    }
+
+    invalid_fields = api_client.post(
+        endpoint,
+        json={**valid_payload, "reviewer_alias": " ", "rationale": "x" * 501},
+    )
+    nonreview = api_client.post(
+        f"/api/v1/runs/{run_id}/results/{nonreview_order}/dispositions",
+        json=valid_payload,
+    )
+    unknown_result = api_client.post(
+        f"/api/v1/runs/{run_id}/results/999/dispositions", json=valid_payload
+    )
+    unknown_run = api_client.post(
+        f"/api/v1/runs/{uuid4()}/results/0/dispositions", json=valid_payload
+    )
+
+    assert invalid_fields.status_code == 422
+    assert nonreview.status_code == 409
+    assert nonreview.json()["error"]["code"] == "REVIEW_NOT_REQUIRED"
+    assert unknown_result.status_code == 404
+    assert unknown_result.json()["error"]["code"] == "VALIDATION_RESULT_NOT_FOUND"
+    assert unknown_run.status_code == 404
+    assert unknown_run.json()["error"]["code"] == "RUN_NOT_FOUND"
 
 
 def test_two_api_runs_have_unique_ids_and_paginated_history(

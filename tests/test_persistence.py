@@ -12,7 +12,12 @@ import pandas as pd
 import pytest
 
 from bh_doc_validator.config import ValidationConfig
-from bh_doc_validator.exceptions import PersistenceError, RunNotFoundError
+from bh_doc_validator.exceptions import (
+    PersistenceError,
+    ReviewNotRequiredError,
+    RunNotFoundError,
+    ValidationResultNotFoundError,
+)
 from bh_doc_validator.io import load_appointments, load_documentation
 from bh_doc_validator.persistence import (
     SCHEMA_VERSION,
@@ -47,6 +52,13 @@ def make_run(batch, **overrides) -> RunRecord:
     return RunRecord(**values)
 
 
+def persisted_records(frame: pd.DataFrame) -> list[dict[str, object]]:
+    return [
+        {"result_order": result_order, **record}
+        for result_order, record in enumerate(frame.to_dict(orient="records"))
+    ]
+
+
 def test_database_initialization_is_idempotent(tmp_path: Path) -> None:
     database_path = tmp_path / "validator.sqlite3"
     repository = SQLiteRunRepository(database_path)
@@ -63,7 +75,11 @@ def test_database_initialization_is_idempotent(tmp_path: Path) -> None:
             )
         }
     assert version == SCHEMA_VERSION
-    assert {"validation_runs", "validation_results"}.issubset(tables)
+    assert {
+        "validation_runs",
+        "validation_results",
+        "review_dispositions",
+    }.issubset(tables)
 
 
 def test_v1_database_migrates_without_losing_run_or_results(
@@ -77,6 +93,7 @@ def test_v1_database_migrates_without_losing_run_or_results(
     repository.save_run(run, batch.detailed)
 
     with sqlite3.connect(database_path) as connection:
+        connection.execute("DROP TABLE review_dispositions")
         connection.execute("DROP INDEX idx_validation_runs_idempotency_key")
         connection.execute(
             "ALTER TABLE validation_runs DROP COLUMN rules_fingerprint"
@@ -109,7 +126,7 @@ def test_v1_database_migrates_without_losing_run_or_results(
     }.issubset(columns)
     assert migrated.get_run(run.run_id) == replace(run, rules_fingerprint=None)
     assert result_total == batch.result_count
-    assert results == batch.detailed.to_dict(orient="records")
+    assert results == persisted_records(batch.detailed)
     assert stored_metadata == (None, None, None)
 
 
@@ -124,6 +141,7 @@ def test_v2_database_migrates_with_null_legacy_rules_fingerprint(
     repository.save_run(run, batch.detailed)
 
     with sqlite3.connect(database_path) as connection:
+        connection.execute("DROP TABLE review_dispositions")
         connection.execute("ALTER TABLE validation_runs DROP COLUMN rules_fingerprint")
         connection.execute("PRAGMA user_version = 2")
 
@@ -149,6 +167,34 @@ def test_v2_database_migrates_with_null_legacy_rules_fingerprint(
     assert new_fingerprint == new_run.rules_fingerprint
 
 
+def test_v3_database_migrates_to_review_dispositions(
+    tmp_path: Path, project_root: Path
+) -> None:
+    _, _, batch = sample_batch(project_root)
+    run = make_run(batch)
+    database_path = tmp_path / "v3-migration.sqlite3"
+    repository = SQLiteRunRepository(database_path)
+    repository.initialize()
+    repository.save_run(run, batch.detailed)
+
+    with sqlite3.connect(database_path) as connection:
+        connection.execute("DROP TABLE review_dispositions")
+        connection.execute("PRAGMA user_version = 3")
+
+    migrated = SQLiteRunRepository(database_path)
+    migrated.initialize()
+
+    with sqlite3.connect(database_path) as connection:
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        table = connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'review_dispositions'"
+        ).fetchone()
+    assert version == SCHEMA_VERSION
+    assert table == ("review_dispositions",)
+    assert migrated.get_run(run.run_id) == run
+
+
 def test_sample_run_round_trips_and_exceptions_are_filtered(
     tmp_path: Path, project_root: Path
 ) -> None:
@@ -172,8 +218,10 @@ def test_sample_run_round_trips_and_exceptions_are_filtered(
     assert stored_run == run
     assert result_total == 13
     assert exception_total == 8
-    assert results == batch.detailed.to_dict(orient="records")
-    assert exceptions == batch.exceptions.to_dict(orient="records")
+    assert results == persisted_records(batch.detailed)
+    assert exceptions == [
+        record for record in persisted_records(batch.detailed) if record["is_exception"]
+    ]
     assert all(record["is_exception"] is True for record in exceptions)
 
 
@@ -197,6 +245,112 @@ def test_service_persists_effective_rules_fingerprint(
             (run.run_id,),
         ).fetchone()[0]
     assert stored_fingerprint == batch.rules_fingerprint
+
+
+def test_review_dispositions_are_append_only_and_preserve_result(
+    tmp_path: Path, project_root: Path
+) -> None:
+    _, _, batch = sample_batch(project_root)
+    run = make_run(batch)
+    repository = SQLiteRunRepository(tmp_path / "validator.sqlite3")
+    repository.initialize()
+    repository.save_run(run, batch.detailed)
+    _, before_results = repository.get_results(run.run_id, limit=100, offset=0)
+    review_result = next(item for item in before_results if item["requires_review"])
+    result_order = review_result["result_order"]
+
+    first = repository.create_review_disposition(
+        run_id=run.run_id,
+        result_order=result_order,
+        decision_type="follow_up_requested",
+        reviewer_alias="reviewer-a",
+        rationale="Confirm the provider assignment before operational follow-up.",
+        follow_up_status="open",
+    )
+    second = repository.create_review_disposition(
+        run_id=run.run_id,
+        result_order=result_order,
+        decision_type="escalated",
+        reviewer_alias="reviewer-b",
+        rationale="Escalated after the provider assignment remained unclear.",
+        follow_up_status="open",
+    )
+    reopened = SQLiteRunRepository(repository.database_path)
+    history = reopened.list_review_dispositions(
+        run_id=run.run_id, result_order=result_order
+    )
+    _, after_results = reopened.get_results(run.run_id, limit=100, offset=0)
+
+    assert [item.disposition_id for item in history] == [
+        first.disposition_id,
+        second.disposition_id,
+    ]
+    assert first.disposition_id != second.disposition_id
+    assert UUID(first.disposition_id)
+    assert datetime.fromisoformat(first.created_at.replace("Z", "+00:00")).tzinfo
+    assert after_results == before_results
+
+
+def test_review_disposition_rejects_missing_nonreview_and_unknown_results(
+    tmp_path: Path, project_root: Path
+) -> None:
+    _, _, batch = sample_batch(project_root)
+    run = make_run(batch)
+    repository = SQLiteRunRepository(tmp_path / "validator.sqlite3")
+    repository.initialize()
+    repository.save_run(run, batch.detailed)
+    _, results = repository.get_results(run.run_id, limit=100, offset=0)
+    nonreview_order = next(
+        item["result_order"] for item in results if not item["requires_review"]
+    )
+    kwargs = {
+        "decision_type": "acknowledged",
+        "reviewer_alias": "reviewer-a",
+        "rationale": "Reviewed the persisted evidence.",
+        "follow_up_status": "not_required",
+    }
+
+    with pytest.raises(ReviewNotRequiredError):
+        repository.create_review_disposition(
+            run_id=run.run_id, result_order=nonreview_order, **kwargs
+        )
+    with pytest.raises(ValidationResultNotFoundError):
+        repository.create_review_disposition(
+            run_id=run.run_id, result_order=999, **kwargs
+        )
+    with pytest.raises(RunNotFoundError):
+        repository.create_review_disposition(
+            run_id=str(uuid4()), result_order=0, **kwargs
+        )
+
+
+@pytest.mark.parametrize(
+    ("decision_type", "follow_up_status"),
+    [("not_a_decision", "open"), ("acknowledged", "not_a_status")],
+)
+def test_review_disposition_database_constraints_reject_invalid_values(
+    tmp_path: Path,
+    project_root: Path,
+    decision_type: str,
+    follow_up_status: str,
+) -> None:
+    _, _, batch = sample_batch(project_root)
+    run = make_run(batch)
+    repository = SQLiteRunRepository(tmp_path / "validator.sqlite3")
+    repository.initialize()
+    repository.save_run(run, batch.detailed)
+    _, results = repository.get_results(run.run_id, limit=100, offset=0)
+    result_order = next(item["result_order"] for item in results if item["requires_review"])
+
+    with pytest.raises(PersistenceError, match="review disposition"):
+        repository.create_review_disposition(
+            run_id=run.run_id,
+            result_order=result_order,
+            decision_type=decision_type,
+            reviewer_alias="reviewer-a",
+            rationale="Checked the case.",
+            follow_up_status=follow_up_status,
+        )
 
 
 @pytest.mark.parametrize(

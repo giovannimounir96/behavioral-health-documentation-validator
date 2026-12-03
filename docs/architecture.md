@@ -50,7 +50,7 @@ flowchart TB
 | `service.py` | Run shared in-memory validation and persist completed API runs | Reimplement deterministic rules |
 | `pipeline.py` | Preserve the Phase 1 CSV-output workflow | Depend on FastAPI or SQLite |
 | `cli.py` | Expose a reproducible user entry point and useful logs | Contain validation logic |
-| `persistence.py` | Own schema version 2, migration, atomic idempotency, history, and result queries | Store raw inputs or duplicate exceptions |
+| `persistence.py` | Own schema version 4, migration, atomic idempotency, result history, and append-only review dispositions | Store raw inputs or duplicate exceptions |
 | `api_models.py` | Define typed request/response JSON contracts | Perform pandas or SQL work |
 | `api.py` | Map HTTP requests, idempotency headers, responses, and errors onto the service/repository | Accept server file paths or change policy rules |
 | n8n workflow | Trigger, move JSON, retain `run_id`, retrieve results, branch, notify, retry, and expose failures | Apply or modify validation rules |
@@ -98,11 +98,12 @@ those frames to files; the API adapter stores the detailed frame in SQLite.
 
 ### Minimal relational persistence
 
-SQLite schema version 3 has two tables:
+SQLite schema version 4 has three tables:
 
 ```text
 validation_runs (one row per completed UUID run)
     └── validation_results (ordered detailed rows for that run)
+            └── review_dispositions (append-only human decisions for review rows)
 ```
 
 `validation_runs` stores UTC creation time, source, rules version, the
@@ -114,7 +115,18 @@ and version-2 databases migrate in place. Earlier rows retain a null rules
 fingerprint because the historical configuration cannot be recovered reliably.
 `validation_results` stores all 18 Phase 1 detailed-result fields with a foreign
 key and stable order. Exceptions are ordinary persisted results selected with
-`is_exception = 1`; a second exception table would duplicate state.
+`is_exception = 1`; a second exception table would duplicate state. Its
+zero-based `result_order` is the stable result identifier exposed by the API.
+
+`review_dispositions` has a generated UUID and server-generated UTC timestamp,
+and references exactly one `(run_id, result_order)` pair. The repository first
+checks that the persisted result has `requires_review = 1`; the table's foreign
+key then protects the relationship. It stores a bounded reviewer alias,
+rationale, decision type, and follow-up status. There are intentionally no
+update or delete operations: a later reviewer decision is a new audit event,
+not a rewrite of deterministic evidence or earlier review history. Version-1,
+version-2, and version-3 databases migrate in place; the new table is empty
+after migration.
 
 Input validation and deterministic evaluation finish before the database write.
 One short transaction inserts the run and all results. An error rolls back both,
@@ -167,7 +179,8 @@ flowchart TD
     E -- "No" --> S["Success"]
     E -- "Yes" --> H{"requires_review?"}
     H -- "No" --> D["Deterministic follow-up"]
-    H -- "Yes" --> Q["Human-review notification"] --> U["Reviewer"]
+    H -- "Yes" --> Q["Human-review notification with run_id + result_order"] --> U["Reviewer"]
+    U --> Dsp["POST append-only disposition"] --> DB
     P -. "Retries exhausted" .-> F["Failed execution"]
     G -. "Retries exhausted" .-> F
 ```
@@ -253,8 +266,8 @@ and integration testing.
 
 ### Phase 4 — dashboard, selected AI, and presentation
 
-Add a lightweight run/exception dashboard, reviewer disposition only if needed,
-GitHub Actions, screenshots, and optional packaging. Carefully selected AI may
+Add a lightweight run/exception dashboard, GitHub Actions, screenshots, and
+optional packaging. Carefully selected AI may
 summarize deterministic exceptions or suggest review priority, but it must cite
 source issue codes and never write validation outcomes.
 

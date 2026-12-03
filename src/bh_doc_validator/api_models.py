@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -67,6 +67,7 @@ class RunListResponse(StrictAPIModel):
 
 
 class ValidationResultResponse(StrictAPIModel):
+    result_order: int
     record_type: str
     appointment_id: str
     provider_id: str
@@ -93,6 +94,43 @@ class ResultListResponse(StrictAPIModel):
     limit: int
     offset: int
     items: list[ValidationResultResponse]
+
+
+ReviewDecisionType = Literal[
+    "acknowledged",
+    "follow_up_requested",
+    "escalated",
+]
+FollowUpStatus = Literal["not_required", "open", "completed"]
+
+
+class CreateReviewDispositionRequest(StrictAPIModel):
+    decision_type: ReviewDecisionType
+    reviewer_alias: str = Field(min_length=1, max_length=100)
+    rationale: str = Field(min_length=1, max_length=500)
+    follow_up_status: FollowUpStatus
+
+    @field_validator("reviewer_alias", "rationale", mode="before")
+    @classmethod
+    def trim_required_text(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
+
+
+class ReviewDispositionResponse(StrictAPIModel):
+    disposition_id: UUID
+    run_id: UUID
+    result_order: int
+    decision_type: ReviewDecisionType
+    reviewer_alias: str
+    rationale: str
+    follow_up_status: FollowUpStatus
+    created_at: datetime
+
+
+class ReviewDispositionListResponse(StrictAPIModel):
+    run_id: UUID
+    result_order: int
+    items: list[ReviewDispositionResponse]
 
 
 class HealthResponse(StrictAPIModel):

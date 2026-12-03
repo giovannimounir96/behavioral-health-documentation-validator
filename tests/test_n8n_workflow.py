@@ -97,6 +97,7 @@ def test_n8n_workflow_routes_exceptions_review_and_terminal_failures(
         "jsCode"
     ]
     assert "AWAITING_HUMAN_REVIEW" in review_code
+    assert "result_order: item.result_order" in review_code
     assert "deterministic_results_unchanged: true" in review_code
 
     for http_node, failure_node in (

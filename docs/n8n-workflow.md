@@ -26,6 +26,7 @@ flowchart TD
     H -- "No" --> O["Deterministic exception follow-up summary"]
     H -- "Yes" --> Q["Human-review notification + review packet"]
     Q --> U["Reviewer inspects the local n8n execution"]
+    U --> D["POST append-only disposition via API"]
     P -. "3 attempts exhausted" .-> F["Operational failure summary"]
     R -. "3 attempts exhausted" .-> F
     F --> X["Stop with Operational Error"]
@@ -76,12 +77,30 @@ pollute run history.
 | 11 | `Build Clean Summary` | Produces `SUCCESS_NO_EXCEPTIONS` with operational counts. |
 | 12 | `Any Human Review?` | Separates clear deterministic follow-up from ambiguous cases needing judgment. |
 | 13 | `Build Exception Summary` | Produces `EXCEPTIONS_ROUTED_NO_HUMAN_REVIEW` for clear exceptions such as a missing note. |
-| 14 | `Prepare Human Review Notification` | Produces `AWAITING_HUMAN_REVIEW`, a compact review packet, and a local notification in the n8n execution output. |
+| 14 | `Prepare Human Review Notification` | Produces `AWAITING_HUMAN_REVIEW`, a compact review packet containing the stable `run_id` and `result_order` for each case, and a local notification in the n8n execution output. It does not create a reviewer disposition. |
 | 15–17 | `Mark ... Failure` | Convert a final POST, results GET, or exceptions GET failure into a stage-specific operational error. |
 | 18 | `Stop with Operational Error` | Deliberately marks the execution failed so operations cannot mistake it for success. |
 
 Four sticky notes in the export explain the trigger, API calls, routing, and
 human-review boundary directly on the n8n canvas.
+
+## Reviewer handoff and audit history
+
+The review packet now carries `run_id` and each case's persisted `result_order`.
+Those identifiers let a human reviewer record a disposition through the API
+without relying on mutable appointment details:
+
+```text
+POST /api/v1/runs/{run_id}/results/{result_order}/dispositions
+```
+
+The reviewer supplies a bounded alias, rationale, decision type, and follow-up
+status. The API assigns the disposition UUID and UTC timestamp and retains every
+submission as append-only history. The workflow deliberately does **not** submit
+one automatically: only a person may make the review decision, and it never
+changes the deterministic validation result. A subsequent automation can safely
+retrieve that history with the corresponding `GET .../dispositions` endpoint if
+a concrete downstream workflow needs it.
 
 ## Synthetic scenarios
 

@@ -11,16 +11,19 @@ from pathlib import Path
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import FastAPI, Header, Query, Request, Response, status
+from fastapi import FastAPI, Header, Path as ApiPath, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 import pandas as pd
 
 from .api_models import (
     CreateRunRequest,
+    CreateReviewDispositionRequest,
     ErrorResponse,
     HealthResponse,
     ResultListResponse,
+    ReviewDispositionListResponse,
+    ReviewDispositionResponse,
     RunListResponse,
     RunResponse,
 )
@@ -29,7 +32,9 @@ from .exceptions import (
     IdempotencyConflictError,
     InputDataError,
     PersistenceError,
+    ReviewNotRequiredError,
     RunNotFoundError,
+    ValidationResultNotFoundError,
 )
 from .io import (
     APPOINTMENT_COLUMNS,
@@ -47,6 +52,7 @@ DEFAULT_DATABASE_PATH = PROJECT_ROOT / "data/local/validator.sqlite3"
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config/validation_rules.json"
 PageLimit = Annotated[int, Query(ge=1, le=200)]
 PageOffset = Annotated[int, Query(ge=0)]
+ResultOrder = Annotated[int, ApiPath(ge=0)]
 IdempotencyKey = Annotated[
     str | None,
     Header(
@@ -134,6 +140,26 @@ def _register_error_handlers(application: FastAPI) -> None:
         return _error_response(
             status.HTTP_404_NOT_FOUND,
             "RUN_NOT_FOUND",
+            str(exc),
+        )
+
+    @application.exception_handler(ValidationResultNotFoundError)
+    async def validation_result_not_found(
+        _: Request, exc: ValidationResultNotFoundError
+    ) -> JSONResponse:
+        return _error_response(
+            status.HTTP_404_NOT_FOUND,
+            "VALIDATION_RESULT_NOT_FOUND",
+            str(exc),
+        )
+
+    @application.exception_handler(ReviewNotRequiredError)
+    async def review_not_required(
+        _: Request, exc: ReviewNotRequiredError
+    ) -> JSONResponse:
+        return _error_response(
+            status.HTTP_409_CONFLICT,
+            "REVIEW_NOT_REQUIRED",
             str(exc),
         )
 
@@ -304,6 +330,63 @@ def _register_routes(
             exceptions_only=False,
         )
 
+    @application.post(
+        "/api/v1/runs/{run_id}/results/{result_order}/dispositions",
+        response_model=ReviewDispositionResponse,
+        status_code=status.HTTP_201_CREATED,
+        responses={
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+            500: {"model": ErrorResponse},
+            503: {"model": ErrorResponse},
+        },
+        tags=["human review"],
+    )
+    def create_review_disposition(
+        run_id: UUID,
+        result_order: ResultOrder,
+        request_body: CreateReviewDispositionRequest,
+        response: Response,
+    ) -> ReviewDispositionResponse:
+        disposition = repository.create_review_disposition(
+            run_id=str(run_id),
+            result_order=result_order,
+            decision_type=request_body.decision_type,
+            reviewer_alias=request_body.reviewer_alias,
+            rationale=request_body.rationale,
+            follow_up_status=request_body.follow_up_status,
+        )
+        response.headers["Location"] = (
+            f"/api/v1/runs/{run_id}/results/{result_order}/dispositions/"
+            f"{disposition.disposition_id}"
+        )
+        return _review_disposition_response(disposition)
+
+    @application.get(
+        "/api/v1/runs/{run_id}/results/{result_order}/dispositions",
+        response_model=ReviewDispositionListResponse,
+        responses={
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+            422: {"model": ErrorResponse},
+            500: {"model": ErrorResponse},
+            503: {"model": ErrorResponse},
+        },
+        tags=["human review"],
+    )
+    def list_review_dispositions(
+        run_id: UUID, result_order: ResultOrder
+    ) -> ReviewDispositionListResponse:
+        dispositions = repository.list_review_dispositions(
+            run_id=str(run_id), result_order=result_order
+        )
+        return ReviewDispositionListResponse(
+            run_id=run_id,
+            result_order=result_order,
+            items=[_review_disposition_response(item) for item in dispositions],
+        )
+
     @application.get(
         "/api/v1/runs/{run_id}/exceptions",
         response_model=ResultListResponse,
@@ -349,6 +432,10 @@ def _documentation_frame(request_body: CreateRunRequest) -> pd.DataFrame:
 
 def _run_response(run: RunRecord) -> RunResponse:
     return RunResponse.model_validate(run.to_dict())
+
+
+def _review_disposition_response(disposition) -> ReviewDispositionResponse:
+    return ReviewDispositionResponse.model_validate(disposition.to_dict())
 
 
 def _request_fingerprint(request_body: CreateRunRequest) -> str:

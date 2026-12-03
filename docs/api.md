@@ -95,7 +95,7 @@ array order remains meaningful because it controls stable result order. The key
 and fingerprint are stored only with a completed run. Validation, configuration,
 or rolled-back persistence failures do not reserve the key.
 
-SQLite schema version 3 enforces key uniqueness with a partial unique index. A
+SQLite schema version 4 enforces key uniqueness with a partial unique index. A
 keyed write checks and inserts within one transaction, so simultaneous retries
 cannot create two runs. Existing schema-version-1 and version-2 databases
 migrate in place. Earlier runs receive a null `rules_fingerprint` because their
@@ -115,6 +115,44 @@ validation results remain empty strings to preserve the Phase 1 result contract.
 For every collection, `limit` must be between 1 and 200 and `offset` must be zero
 or greater.
 
+Each result item includes `result_order`: the stable, zero-based persisted
+identifier within its run. It is not a clinical outcome and must not be changed
+or reused for another result. The human-review endpoints use it to attach
+append-only operational decisions to exactly one deterministic result.
+
+## Human-review disposition audit trail
+
+Only a result whose `requires_review` value is `true` can receive a disposition.
+Creating a disposition never changes the deterministic result, its issue codes,
+or its review requirement.
+
+- `POST /api/v1/runs/{run_id}/results/{result_order}/dispositions`
+- `GET /api/v1/runs/{run_id}/results/{result_order}/dispositions`
+
+Example create request:
+
+```json
+{
+  "decision_type": "follow_up_requested",
+  "reviewer_alias": "qa-reviewer",
+  "rationale": "Confirm the provider assignment before follow-up.",
+  "follow_up_status": "open"
+}
+```
+
+`decision_type` is one of `acknowledged`, `follow_up_requested`, or
+`escalated`; `follow_up_status` is one of `not_required`, `open`, or
+`completed`. `reviewer_alias` (1–100 trimmed characters) and `rationale`
+(1–500 trimmed characters) are required. The server creates a UUID
+`disposition_id` and a UTC `created_at` timestamp. History is returned in
+creation order and is append-only: this API deliberately has no update or delete
+endpoint.
+
+Missing runs and results return `404`; attempting to append to a result that
+does not require review returns `409 REVIEW_NOT_REQUIRED`. This local portfolio
+API has no authentication, so reviewer aliases are operational labels only, not
+an identity or authorization claim.
+
 ## Error contract
 
 All handled errors use a stable envelope:
@@ -133,7 +171,9 @@ All handled errors use a stable envelope:
 | `422` | `REQUEST_VALIDATION_ERROR` | JSON shape, type, or UUID path is invalid |
 | `422` | `INPUT_DATA_ERROR` | JSON is well formed but violates the shared data contract |
 | `404` | `RUN_NOT_FOUND` | A valid UUID has no persisted run |
+| `404` | `VALIDATION_RESULT_NOT_FOUND` | A valid result order has no persisted result in the run |
 | `409` | `IDEMPOTENCY_CONFLICT` | The key already belongs to different normalized JSON |
+| `409` | `REVIEW_NOT_REQUIRED` | The result is not in the human-review queue |
 | `500` | `CONFIGURATION_ERROR` | The server-owned rule file is missing or invalid |
 | `500` | `INTERNAL_ERROR` | An unexpected server error occurred |
 | `503` | `PERSISTENCE_UNAVAILABLE` | SQLite could not safely read or write the run |

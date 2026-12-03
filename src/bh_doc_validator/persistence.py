@@ -4,23 +4,33 @@ from __future__ import annotations
 
 from contextlib import closing
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 import re
 import sqlite3
 from typing import Any
+from uuid import uuid4
 
 import pandas as pd
 
 from .exceptions import (
     IdempotencyConflictError,
     PersistenceError,
+    ReviewNotRequiredError,
     RunNotFoundError,
+    ValidationResultNotFoundError,
 )
 from .validation import DETAIL_COLUMNS
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}\Z")
+REVIEW_DECISION_TYPES = (
+    "acknowledged",
+    "follow_up_requested",
+    "escalated",
+)
+FOLLOW_UP_STATUSES = ("not_required", "open", "completed")
 
 
 @dataclass(frozen=True)
@@ -36,6 +46,21 @@ class RunRecord:
     valid_count: int
     exception_count: int
     review_count: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class ReviewDispositionRecord:
+    disposition_id: str
+    run_id: str
+    result_order: int
+    decision_type: str
+    reviewer_alias: str
+    rationale: str
+    follow_up_status: str
+    created_at: str
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -67,10 +92,16 @@ class SQLiteRunRepository:
                     with connection:
                         _migrate_v1_to_v2(connection)
                         _migrate_v2_to_v3(connection)
+                        _migrate_v3_to_v4(connection)
                         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 elif version == 2:
                     with connection:
                         _migrate_v2_to_v3(connection)
+                        _migrate_v3_to_v4(connection)
+                        connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                elif version == 3:
+                    with connection:
+                        _migrate_v3_to_v4(connection)
                         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 elif version != SCHEMA_VERSION:
                     raise PersistenceError(
@@ -269,6 +300,7 @@ class SQLiteRunRepository:
                     )
                     rows = connection.execute(
                         "SELECT "
+                        + "result_order, "
                         + ", ".join(DETAIL_COLUMNS)
                         + " FROM validation_results WHERE run_id = ?"
                         + exception_clause
@@ -280,6 +312,87 @@ class SQLiteRunRepository:
             raise
         except sqlite3.Error as exc:
             raise PersistenceError("Could not read validation results.") from exc
+
+    def create_review_disposition(
+        self,
+        *,
+        run_id: str,
+        result_order: int,
+        decision_type: str,
+        reviewer_alias: str,
+        rationale: str,
+        follow_up_status: str,
+    ) -> ReviewDispositionRecord:
+        """Append a human disposition without changing deterministic evidence."""
+
+        disposition = ReviewDispositionRecord(
+            disposition_id=str(uuid4()),
+            run_id=run_id,
+            result_order=result_order,
+            decision_type=decision_type,
+            reviewer_alias=reviewer_alias,
+            rationale=rationale,
+            follow_up_status=follow_up_status,
+            created_at=_utc_now(),
+        )
+        try:
+            with closing(self._connect()) as connection:
+                with connection:
+                    _require_reviewable_result(connection, run_id, result_order)
+                    connection.execute(
+                        """
+                        INSERT INTO review_dispositions (
+                            disposition_id, run_id, result_order, decision_type,
+                            reviewer_alias, rationale, follow_up_status, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            disposition.disposition_id,
+                            disposition.run_id,
+                            disposition.result_order,
+                            disposition.decision_type,
+                            disposition.reviewer_alias,
+                            disposition.rationale,
+                            disposition.follow_up_status,
+                            disposition.created_at,
+                        ),
+                    )
+            return disposition
+        except (
+            RunNotFoundError,
+            ValidationResultNotFoundError,
+            ReviewNotRequiredError,
+        ):
+            raise
+        except sqlite3.Error as exc:
+            raise PersistenceError("Could not persist the review disposition.") from exc
+
+    def list_review_dispositions(
+        self, *, run_id: str, result_order: int
+    ) -> list[ReviewDispositionRecord]:
+        """Return append-only dispositions for one human-review result."""
+
+        try:
+            with closing(self._connect()) as connection:
+                with connection:
+                    _require_reviewable_result(connection, run_id, result_order)
+                    rows = connection.execute(
+                        """
+                        SELECT * FROM review_dispositions
+                        WHERE run_id = ? AND result_order = ?
+                        ORDER BY created_at ASC, disposition_id ASC
+                        """,
+                        (run_id, result_order),
+                    ).fetchall()
+            return [_row_to_review_disposition(row) for row in rows]
+        except (
+            RunNotFoundError,
+            ValidationResultNotFoundError,
+            ReviewNotRequiredError,
+        ):
+            raise
+        except sqlite3.Error as exc:
+            raise PersistenceError("Could not read review disposition history.") from exc
 
     def count_runs(self) -> int:
         try:
@@ -353,6 +466,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
         )
         """
     )
+    _create_review_dispositions_table(connection)
     _create_indexes(connection)
 
 
@@ -383,6 +497,41 @@ def _migrate_v2_to_v3(connection: sqlite3.Connection) -> None:
         ADD COLUMN rules_fingerprint TEXT CHECK (
             rules_fingerprint IS NULL OR length(rules_fingerprint) = 64
         )
+        """
+    )
+
+
+def _migrate_v3_to_v4(connection: sqlite3.Connection) -> None:
+    _create_review_dispositions_table(connection)
+
+
+def _create_review_dispositions_table(connection: sqlite3.Connection) -> None:
+    decision_values = ", ".join(f"'{value}'" for value in REVIEW_DECISION_TYPES)
+    follow_up_values = ", ".join(f"'{value}'" for value in FOLLOW_UP_STATUSES)
+    connection.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS review_dispositions (
+            disposition_id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL,
+            result_order INTEGER NOT NULL CHECK (result_order >= 0),
+            decision_type TEXT NOT NULL CHECK (decision_type IN ({decision_values})),
+            reviewer_alias TEXT NOT NULL CHECK (
+                length(reviewer_alias) BETWEEN 1 AND 100
+            ),
+            rationale TEXT NOT NULL CHECK (length(rationale) BETWEEN 1 AND 500),
+            follow_up_status TEXT NOT NULL CHECK (
+                follow_up_status IN ({follow_up_values})
+            ),
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (run_id, result_order)
+                REFERENCES validation_results (run_id, result_order)
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_review_dispositions_result_created
+        ON review_dispositions (run_id, result_order, created_at, disposition_id)
         """
     )
 
@@ -491,11 +640,57 @@ def _matching_idempotent_run(
 
 def _row_to_result(row: sqlite3.Row) -> dict[str, Any]:
     result = {column: row[column] for column in DETAIL_COLUMNS}
+    result["result_order"] = int(row["result_order"])
     result["matched_note_count"] = int(result["matched_note_count"])
     result["documentation_required"] = bool(result["documentation_required"])
     result["requires_review"] = bool(result["requires_review"])
     result["is_exception"] = bool(result["is_exception"])
     return result
+
+
+def _row_to_review_disposition(row: sqlite3.Row) -> ReviewDispositionRecord:
+    return ReviewDispositionRecord(
+        disposition_id=row["disposition_id"],
+        run_id=row["run_id"],
+        result_order=int(row["result_order"]),
+        decision_type=row["decision_type"],
+        reviewer_alias=row["reviewer_alias"],
+        rationale=row["rationale"],
+        follow_up_status=row["follow_up_status"],
+        created_at=row["created_at"],
+    )
+
+
+def _require_reviewable_result(
+    connection: sqlite3.Connection, run_id: str, result_order: int
+) -> None:
+    run_exists = connection.execute(
+        "SELECT 1 FROM validation_runs WHERE run_id = ?", (run_id,)
+    ).fetchone()
+    if run_exists is None:
+        raise RunNotFoundError(f"Validation run {run_id} was not found.")
+
+    result = connection.execute(
+        """
+        SELECT requires_review FROM validation_results
+        WHERE run_id = ? AND result_order = ?
+        """,
+        (run_id, result_order),
+    ).fetchone()
+    if result is None:
+        raise ValidationResultNotFoundError(
+            f"Validation result {result_order} was not found for run {run_id}."
+        )
+    if not bool(result["requires_review"]):
+        raise ReviewNotRequiredError(
+            f"Validation result {result_order} does not require human review."
+        )
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace(
+        "+00:00", "Z"
+    )
 
 
 def _text(value: Any) -> str:
