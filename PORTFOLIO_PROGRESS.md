@@ -1,16 +1,18 @@
 # Portfolio progress
 
-Last updated: 2026-08-31
+Last updated: 2026-12-04
 
 ## Current milestone
 
-**Phase 3 — n8n automation integration: complete**
+**Phase 4 — reviewer audit trail: complete. Phase 5 — portfolio packaging: implemented locally.**
 
-The repository now has three working delivery paths around one rule engine: the
-original CSV CLI, a local JSON REST API, and an exported n8n workflow. API runs
-receive UUIDs and UTC timestamps, completed metadata/results are stored
-atomically in SQLite, and automation retries are idempotent. The next milestone
-is dashboard/portfolio polish, not new validation logic.
+The repository has a CSV CLI, a local JSON REST API, and an exported n8n
+workflow around one deterministic rule engine. Phase 4 added effective-rules
+fingerprints and an append-only reviewer-disposition history. Phase 5 adds a
+local-only Docker setup and a synthetic API demo. All 91 tests pass, and the new
+demo completed against a local API. This computer does not have Docker installed,
+so the image itself has not yet been built here; GitHub Actions now includes a
+container-build job for the next published push or pull request.
 
 ## Completed features and evidence
 
@@ -33,7 +35,7 @@ is dashboard/portfolio polish, not new validation logic.
 | Versioned FastAPI endpoints | Make the validator callable by n8n and other tools | `/api/v1/runs`; `docs/api.md` | REST, HTTP methods/statuses, OpenAPI |
 | Typed JSON contract | Validate nested inputs and serialize typed outputs | `api_models.py`; API schema/type tests | JSON, Pydantic, contract-first integration |
 | Sanitized API errors | Return actionable codes without leaking paths/payloads | error handlers and negative tests | Error taxonomy, security boundaries |
-| Automated test suite | Prove rules, CSV, database, API, and workflow contracts are stable | `.venv\Scripts\python.exe -m pytest` → `77 passed` | pytest, unit, integration, API, transaction, workflow testing |
+| Automated test suite | Prove rules, CSV, database, API, reviewer, and workflow contracts are stable | `.venv\Scripts\python.exe -m pytest` → `91 passed` | pytest, unit, integration, API, transaction, workflow testing |
 | Architecture and setup documentation | Let a recruiter run and evaluate the work | `README.md`, `docs/architecture.md` | Technical communication, system design |
 | Retry-safe idempotent run creation | Make automation retries replay a run instead of creating duplicates | `Idempotency-Key`, `201` create / `200` replay / `409` conflict tests | Distributed-systems thinking, API contracts, concurrency |
 | Schema-versioned idempotency metadata | Preserve existing SQLite databases while adding the retry boundary | schema v2 migration and partial unique-index tests | Safe migrations, SQL constraints, backward compatibility |
@@ -41,6 +43,11 @@ is dashboard/portfolio polish, not new validation logic.
 | Branching and human-review routing | Turn deterministic exceptions into explicit operational paths | clean, deterministic-exception, and review scenarios | Conditional routing, human-in-the-loop design |
 | Bounded API retries and failure route | Keep transient retries safe and make outages visible | three-attempt HTTP nodes plus failed-execution marker path | Reliability, failure handling, observability |
 | Live local end-to-end verification | Prove trigger → API → SQLite → retrieval → branch behavior | webhook/manual runs, replay, and API-unavailable checks | Integration testing, reproducibility, troubleshooting |
+| Effective rules fingerprint | Identify the normalized rule settings used by each saved run | Persisted SHA-256 fingerprint and rules-version tests | Traceability, canonicalization, configuration management |
+| Reviewer disposition audit trail | Preserve human decisions without rewriting deterministic results | Append-only create/list API and persistence tests | Human review, audit history, data integrity |
+| Local Docker packaging | Make the API reproducible with persistent local SQLite storage | `Dockerfile`, `compose.yaml`, non-root user, health check, loopback-only port | Packaging, containers, local operations |
+| Synthetic API demo | Show a safe API run, saved results, exceptions, and replay | `scripts/demo.py`; live local API run succeeded | HTTP, JSON, idempotency, reproducible demos |
+| Container build in CI | Catch image-build errors after publication | Docker build job added to `.github/workflows/tests.yml`; pending its first run | Continuous integration, build validation |
 
 ## Technical concepts learned
 
@@ -75,18 +82,12 @@ is dashboard/portfolio polish, not new validation logic.
 - How bounded retries, a separate error output, and a human-review branch turn
   API failures and ambiguous records into visible operational work.
 
-## Remaining phases
+## Possible next improvements
 
-### Phase 4 — dashboard and portfolio polish
-
-- Add a lightweight dashboard for run history, filters, and exception review.
-- Add GitHub Actions for tests.
-- Capture screenshots and improve the end-to-end portfolio narrative.
-- Consider optional Docker packaging only if it simplifies the n8n demo.
-- Evaluate carefully selected AI only if it adds genuine value, such as
-  summarizing persisted exceptions or assisting reviewer prioritization.
-- Label generated text as a suggestion, preserve source issue codes, require
-  human review, and never let an LLM create or overwrite validation outcomes.
+- Capture a short synthetic walkthrough or screenshots for a portfolio page.
+- Add a small reviewer dashboard if it makes the existing API easier to show.
+- Consider AI summaries only if they solve a concrete need. They must preserve
+  source issue codes and never create or overwrite validation outcomes.
 
 ## Known limitations and open decisions
 
@@ -113,20 +114,17 @@ is dashboard/portfolio polish, not new validation logic.
 
 ## Bugs / issues
 
-No known Phase 1, Phase 2, or Phase 3 defects. All 77 tests pass on Python
-3.13.14 with pandas 3.0.5, FastAPI 0.141.1, SQLite 3.50.4, and n8n 2.34.6
-local end-to-end verification.
+All 91 automated tests pass on Python 3.13.14 with the installed dependency
+versions. The synthetic API demo passed against a local FastAPI/SQLite process.
+The container build is pending a Docker-enabled runner; the workflow has been
+added so CI will attempt it after these changes are published.
 
 ## Ideas for future improvement
 
 - Add service-type-specific rules only if a concrete workflow requirement exists.
 - Add a separate input-reject report for partial batch acceptance.
-- Add a configuration checksum so a rules-version label cannot drift from its
-  actual settings.
 - Consider storing an input checksum without retaining raw inputs.
 - Measure validation time on generated synthetic batches of increasing size.
-- Add a reviewer disposition/audit trail only when the dashboard workflow is
-  defined.
 - Connect the human-review packet to a real notification or ticketing adapter
   only when a concrete deployment context exists.
 - Compare deterministic output snapshots across rules versions.

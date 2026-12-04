@@ -15,11 +15,11 @@ through CSV reports, a REST API, and a retry-safe n8n workflow.
 
 ## Current status
 
-Phases 1, 2, and 3 are complete. The original CSV workflow still works, the same
-deterministic engine powers a local FastAPI service, and an exported n8n workflow
-now orchestrates webhook/manual triggers, JSON API calls, result retrieval,
-exception routing, human-review notification, bounded retries, and operational
-failure handling. SQLite idempotency prevents retry-created duplicate runs.
+Phases 1–4 are complete. The original CSV workflow, local FastAPI service, n8n
+automation, configuration fingerprinting, and reviewer-disposition audit trail
+share one deterministic validation engine. Phase 5 packages the local API with
+a Docker Compose setup and a runnable synthetic-data demo. The container stays
+bound to the local machine and saves its SQLite history in a named volume.
 
 ## Business problem
 
@@ -118,11 +118,27 @@ Added in Phase 3:
 - 77 automated tests, including idempotency concurrency and static workflow
   contract checks, plus live n8n/FastAPI/SQLite end-to-end verification.
 
+Added in Phase 4:
+
+- a SHA-256 fingerprint of the effective normalized rules, saved with each run;
+- an append-only reviewer-disposition history for results already routed to
+  human review, with API endpoints to create and list dispositions; and
+- 91 automated tests covering the complete rule, API, persistence, workflow,
+  and reviewer-disposition contracts.
+
+Added in Phase 5:
+
+- a non-root Docker image and Docker Compose setup with a local-only port,
+  persistent SQLite volume, read-only container filesystem, and health check;
+- a synthetic API demo that checks health, saved results, exceptions, and safe
+  replay of a repeated request; and
+- a GitHub Actions container-build job for every push and pull request.
+
 Intentionally deferred:
 
-- a dashboard and reviewer disposition workflow;
+- a visual dashboard and screenshots;
 - optional AI summaries that never alter deterministic results;
-- screenshots and optional Docker packaging.
+- authentication, public hosting, and production deployment controls.
 
 ## Quick start
 
@@ -179,6 +195,31 @@ Generated files:
 Reproducible repository examples are available in
 [`examples/output`](examples/output).
 
+## Run the local container demo
+
+Install Docker Desktop with Docker Compose, then run these commands from the
+repository folder:
+
+```powershell
+docker compose up --build -d
+docker compose exec validator python scripts/demo.py
+```
+
+The demo submits the committed synthetic example, retrieves its saved results
+and exceptions, then repeats the same request with the same idempotency key. The
+repeat returns the original run instead of creating a duplicate. Open
+[`http://127.0.0.1:8000/docs`](http://127.0.0.1:8000/docs) for the interactive
+API guide. The service is available only on this computer.
+
+Stop the service with `docker compose down`. Its local SQLite history remains in
+the named Docker volume. To reset that demo history, run
+`docker compose down --volumes`; this deletes the local volume.
+
+The demo uses invented records only. The API has no authentication and this
+container is for local portfolio demonstrations, not public or clinical use.
+If you already started the API with Python, you can also run
+`python scripts/demo.py` from the repository root.
+
 ## REST API and SQLite run history
 
 Start the API locally from the repository root:
@@ -217,11 +258,15 @@ unkeyed Phase 2 clients retain their original create-a-new-run behavior.
 | `GET` | `/api/v1/runs/{run_id}` | Retrieve one run's metadata |
 | `GET` | `/api/v1/runs/{run_id}/results` | Retrieve persisted detailed results |
 | `GET` | `/api/v1/runs/{run_id}/exceptions` | Retrieve only persisted exception rows |
+| `POST` | `/api/v1/runs/{run_id}/results/{result_order}/dispositions` | Append a human review decision to a review-required result |
+| `GET` | `/api/v1/runs/{run_id}/results/{result_order}/dispositions` | Read the result's review-decision history |
 
 The default database is `data/local/validator.sqlite3`, which Git ignores. Set
 `BH_VALIDATOR_DATABASE_PATH` or `BH_VALIDATOR_CONFIG_PATH` before starting the
 server to override the local paths. See [`docs/api.md`](docs/api.md) for the JSON
-contract and error model.
+contract, human-review rules, and error model. Each saved run includes a
+fingerprint of the effective rules alongside the caller-maintained version
+label.
 
 SQLite uses two tables: `validation_runs` and `validation_results`. Exceptions
 are result rows where `is_exception = 1`; there is no duplicate exception table
@@ -314,7 +359,8 @@ small set of business parameters that should vary without code changes:
 The file also maps accepted appointment and note statuses. For example, changing
 `no_show_policy` to `review` routes no-shows to `NEEDS_HUMAN_REVIEW` without
 changing the validator code. `rules_version` is a caller-maintained label copied
-to results; a configuration checksum is planned for stronger run traceability.
+to results; the API also stores a fingerprint of the effective normalized rules
+with each run.
 
 ## Tests and verification
 
@@ -324,22 +370,23 @@ Run all tests:
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-GitHub Actions runs this same suite on Python 3.11 and 3.13 for every push and
-pull request.
+GitHub Actions runs this suite on Python 3.11 and 3.13 and builds the Docker
+image for every push and pull request.
 
 Current verified result:
 
 ```text
-77 passed
+91 passed
 ```
 
 The suite covers every primary rule, the CSV regression path, precedence with
 simultaneous issues, invalid inputs, SQLite schema initialization, persistence
 across repository instances, UUID uniqueness, exception filtering, transaction
 rollback, JSON typing, REST status codes, sanitized errors, pagination, and the
-complete API workflow. Phase 3 tests add schema migration, keyed replay/conflict,
-concurrent retry safety, restart persistence, OpenAPI idempotency documentation,
-and the exported n8n graph/API/retry contract.
+complete API workflow. Later coverage includes schema migration, keyed
+replay/conflict, concurrent retry safety, restart persistence, rules
+fingerprinting, reviewer-disposition history, OpenAPI contracts, and the
+exported n8n graph/API/retry contract.
 
 ## Project structure
 
@@ -349,6 +396,9 @@ data/sample/            Synthetic input fixtures
 docs/                   Architecture and rule documentation
 examples/output/        Reproducible sample reports
 n8n/workflows/           Importable, portfolio-readable n8n workflow export
+Dockerfile               Local API image definition
+compose.yaml             Local-only API and persistent demo database
+scripts/demo.py          Synthetic API and idempotency demonstration
 src/bh_doc_validator/   Rules, service, SQLite, API, pipeline, and CLI code
 tests/                  Unit, persistence, API, and workflow-contract tests
 PORTFOLIO_PROGRESS.md   Completed work, learning evidence, and roadmap
@@ -365,7 +415,7 @@ the phased evolution plan.
 - Duplicate notes linked to one appointment are flagged rather than resolved.
 - SQLite is appropriate for this single local service, not a scale claim.
 - The API has no authentication, TLS, rate limiting, or request-size enforcement;
-  it should remain bound to `127.0.0.1` during this portfolio phase.
+  it should remain bound to `127.0.0.1` for local demonstrations.
 - Failed input requests are not added to run history; only completed runs persist.
 - Raw input payloads and provider summaries are not stored, minimizing retention.
 - Idempotency keys are operational identifiers, not secrets; callers must use a
@@ -377,10 +427,10 @@ the phased evolution plan.
 - The system does not read narrative clinical content or assess clinical quality.
 - There is no connection to any real EHR, employer system, or Office Ally account.
 
-## Roadmap
+## Possible next improvements
 
-1. **Phase 4 — dashboard and portfolio polish:** add a lightweight run/exception
-   dashboard, screenshots, and optional packaging improvements.
-2. **Later optional AI:** summarize exceptions or suggest review priority using
-   persisted deterministic evidence. AI will never create or overwrite the
-   source-of-truth validation result.
+- Capture a short, synthetic-data walkthrough or screenshots for the portfolio.
+- Add a small reviewer dashboard if it makes the existing API easier to
+  understand.
+- Consider optional AI summaries only if useful; they must never create or
+  overwrite deterministic validation results.

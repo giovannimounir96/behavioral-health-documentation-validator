@@ -1,0 +1,17 @@
+services:
+  validator:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - validator-data:/var/lib/bh-validator
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  validator-data:
