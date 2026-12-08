@@ -18,8 +18,25 @@ through CSV reports, a REST API, and a retry-safe n8n workflow.
 Phases 1–4 are complete. The original CSV workflow, local FastAPI service, n8n
 automation, configuration fingerprinting, and reviewer-disposition audit trail
 share one deterministic validation engine. Phase 5 packages the local API with
-a Docker Compose setup and a runnable synthetic-data demo. The container stays
-bound to the local machine and saves its SQLite history in a named volume.
+a Docker Compose setup and a runnable synthetic-data demo. CI runs the same
+demo on a Docker-enabled runner. The container stays bound to the local machine
+and saves its SQLite history in a named volume.
+
+## Try the local demo
+
+Install Docker Desktop with Docker Compose. From the repository folder, run:
+
+```powershell
+docker compose up --build -d
+docker compose exec -T validator python scripts/demo.py
+```
+
+The demo uses invented records to check the API, saved results, exceptions, and
+a retry that safely returns the same run. Open
+[`http://127.0.0.1:8000/docs`](http://127.0.0.1:8000/docs) to explore the API.
+Stop the service with `docker compose down`; its local demo history is retained.
+Erase that history with `docker compose down --volumes`. The API has no
+authentication, so keep it local and use synthetic data only.
 
 ## Business problem
 
@@ -195,31 +212,6 @@ Generated files:
 Reproducible repository examples are available in
 [`examples/output`](examples/output).
 
-## Run the local container demo
-
-Install Docker Desktop with Docker Compose, then run these commands from the
-repository folder:
-
-```powershell
-docker compose up --build -d
-docker compose exec validator python scripts/demo.py
-```
-
-The demo submits the committed synthetic example, retrieves its saved results
-and exceptions, then repeats the same request with the same idempotency key. The
-repeat returns the original run instead of creating a duplicate. Open
-[`http://127.0.0.1:8000/docs`](http://127.0.0.1:8000/docs) for the interactive
-API guide. The service is available only on this computer.
-
-Stop the service with `docker compose down`. Its local SQLite history remains in
-the named Docker volume. To reset that demo history, run
-`docker compose down --volumes`; this deletes the local volume.
-
-The demo uses invented records only. The API has no authentication and this
-container is for local portfolio demonstrations, not public or clinical use.
-If you already started the API with Python, you can also run
-`python scripts/demo.py` from the repository root.
-
 ## REST API and SQLite run history
 
 Start the API locally from the repository root:
@@ -370,8 +362,9 @@ Run all tests:
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-GitHub Actions runs this suite on Python 3.11 and 3.13 and builds the Docker
-image for every push and pull request.
+GitHub Actions runs this suite on Python 3.11 and 3.13, then starts the Docker
+Compose service and runs the synthetic API and retry demo for every push and
+pull request.
 
 Current verified result:
 
@@ -396,6 +389,7 @@ data/sample/            Synthetic input fixtures
 docs/                   Architecture and rule documentation
 examples/output/        Reproducible sample reports
 n8n/workflows/           Importable, portfolio-readable n8n workflow export
+.dockerignore            Excludes local-only files from container builds
 Dockerfile               Local API image definition
 compose.yaml             Local-only API and persistent demo database
 scripts/demo.py          Synthetic API and idempotency demonstration
@@ -422,6 +416,9 @@ the phased evolution plan.
   new key for genuinely new work.
 - The n8n webhook and API have no authentication and should remain local. The
   review notification is the local execution output, not an email/ticket system.
+- Docker Compose binds the API to `127.0.0.1`; do not publish the unauthenticated
+  API port or use real records. `.dockerignore` keeps local databases,
+  environment files, and generated reports out of the Docker build context.
 - The n8n result GETs request at most 200 rows; larger batches would need a
   pagination loop.
 - The system does not read narrative clinical content or assess clinical quality.

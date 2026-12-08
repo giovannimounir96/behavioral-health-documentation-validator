@@ -28,13 +28,21 @@ jobs:
       - name: Run pytest
         run: python -m pytest
 
-  container-build:
-    name: Build local demo container
+  container-demo:
+    name: Run synthetic container demo
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Build container image
-        run: docker build --tag behavioral-health-documentation-validator:ci .
+      - name: Start the local API
+        run: docker compose up --build --detach
+
+      - name: Verify the synthetic API flow and retry safety
+        run: docker compose exec --no-TTY validator python scripts/demo.py
+
+      - name: Remove the demo container and database
+        if: always()
+        run: docker compose down --volumes --remove-orphans

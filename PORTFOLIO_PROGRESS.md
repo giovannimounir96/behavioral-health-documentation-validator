@@ -1,18 +1,21 @@
 # Portfolio progress
 
-Last updated: 2026-12-04
+Last updated: 2026-12-08
 
 ## Current milestone
 
-**Phase 4 — reviewer audit trail: complete. Phase 5 — portfolio packaging: implemented locally.**
+**Phase 4 — reviewer audit trail: complete.**
+**Phase 5 — portfolio packaging: implementation prepared; full Docker CI verification pending.**
 
 The repository has a CSV CLI, a local JSON REST API, and an exported n8n
 workflow around one deterministic rule engine. Phase 4 added effective-rules
 fingerprints and an append-only reviewer-disposition history. Phase 5 adds a
-local-only Docker setup and a synthetic API demo. All 91 tests pass, and the new
-demo completed against a local API. This computer does not have Docker installed,
-so the image itself has not yet been built here; GitHub Actions now includes a
-container-build job for the next published push or pull request.
+local-only Docker setup, a synthetic API demo, and a CI smoke run of that demo.
+The 91-test Python suite passes locally. The [existing GitHub Actions run on
+commit `9aa41c7`](https://github.com/giovannimounir96/behavioral-health-documentation-validator/actions/runs/47235742019)
+successfully built the container. This computer does not have Docker installed,
+so the expanded Compose smoke run must be confirmed by GitHub Actions after
+these changes are published.
 
 ## Completed features and evidence
 
@@ -47,7 +50,7 @@ container-build job for the next published push or pull request.
 | Reviewer disposition audit trail | Preserve human decisions without rewriting deterministic results | Append-only create/list API and persistence tests | Human review, audit history, data integrity |
 | Local Docker packaging | Make the API reproducible with persistent local SQLite storage | `Dockerfile`, `compose.yaml`, non-root user, health check, loopback-only port | Packaging, containers, local operations |
 | Synthetic API demo | Show a safe API run, saved results, exceptions, and replay | `scripts/demo.py`; live local API run succeeded | HTTP, JSON, idempotency, reproducible demos |
-| Container build in CI | Catch image-build errors after publication | Docker build job added to `.github/workflows/tests.yml`; pending its first run | Continuous integration, build validation |
+| Docker build and demo in CI | Check the image and then exercise health, saved results, exceptions, and retry behavior | Image build passed in [run #4 on `9aa41c7`](https://github.com/giovannimounir96/behavioral-health-documentation-validator/actions/runs/47235742019); expanded Compose demo awaits the next run | Continuous integration, integration checks |
 
 ## Technical concepts learned
 
@@ -116,8 +119,8 @@ container-build job for the next published push or pull request.
 
 All 91 automated tests pass on Python 3.13.14 with the installed dependency
 versions. The synthetic API demo passed against a local FastAPI/SQLite process.
-The container build is pending a Docker-enabled runner; the workflow has been
-added so CI will attempt it after these changes are published.
+The local environment does not have Docker. The existing image build passed in
+GitHub Actions; the expanded Compose smoke run awaits the next published update.
 
 ## Ideas for future improvement
 

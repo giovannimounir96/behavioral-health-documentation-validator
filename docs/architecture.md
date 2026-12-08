@@ -234,6 +234,37 @@ Phase 3 is complete when:
 
 All eight criteria are currently met.
 
+## Phase 4 acceptance criteria
+
+Phase 4 is complete when:
+
+1. each new run stores a fingerprint of the effective normalized rules;
+2. human-review decisions are recorded as append-only events linked to a
+   persisted result that requires review;
+3. the original deterministic result and issue codes remain unchanged by a
+   reviewer disposition; and
+4. migration, persistence, API, and validation behavior are covered by the
+   automated suite.
+
+All four criteria are currently met.
+
+## Phase 5 acceptance criteria
+
+Phase 5 is complete when:
+
+1. a beginner can start the synthetic local demo with Docker Compose;
+2. the demo verifies health, persisted results, exceptions, and safe request
+   replay;
+3. the container runs as a non-root user, stores its database in a named local
+   volume, and binds the published port to loopback;
+4. automated CI builds and runs the container demo; and
+5. the README explains setup, data safety, and the limits of this unauthenticated
+   portfolio service without making production or clinical-certification claims.
+
+The workflow is configured to run the demo. Its first successful Docker-enabled
+CI run confirms the final criterion; local Docker is needed only to run it on a
+developer's computer.
+
 ## Phased development plan
 
 ### Phase 1 — trusted rule engine (complete)
@@ -264,15 +295,21 @@ the deterministic validator.
 Professional value: APIs, HTTP/JSON, orchestration, branching, retry/error paths,
 and integration testing.
 
-### Phase 4 — dashboard, selected AI, and presentation
+### Phase 4 — reviewer audit trail (complete)
 
-Add a lightweight run/exception dashboard, GitHub Actions, screenshots, and
-optional packaging. Carefully selected AI may
-summarize deterministic exceptions or suggest review priority, but it must cite
-source issue codes and never write validation outcomes.
+Store the effective rules fingerprint with each run and preserve reviewer
+dispositions as append-only events without changing deterministic results.
 
-Professional value: CI, reproducibility, packaging, observability, and technical
-communication.
+Professional value: traceability, audit history, and human-review boundaries.
+
+### Phase 5 — portfolio packaging (CI verification pending)
+
+Package the local API with Docker Compose, provide a synthetic end-to-end demo,
+run that demo in CI, and document privacy and deployment limitations. Dashboards,
+screenshots, and AI summaries remain optional future work; any future summary
+must never create or overwrite validation outcomes.
+
+Professional value: reproducibility, packaging, CI, and technical communication.
 
 ## Avoided overengineering
 
