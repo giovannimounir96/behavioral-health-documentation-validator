@@ -15,7 +15,7 @@ through CSV reports, a REST API, and a retry-safe n8n workflow.
 
 ## Current status
 
-Phases 1–4 are complete. The original CSV workflow, local FastAPI service, n8n
+Phases 1–5 are complete. The original CSV workflow, local FastAPI service, n8n
 automation, configuration fingerprinting, and reviewer-disposition audit trail
 share one deterministic validation engine. Phase 5 packages the local API with
 a Docker Compose setup and a runnable synthetic-data demo. CI runs the same

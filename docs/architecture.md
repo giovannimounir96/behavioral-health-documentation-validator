@@ -261,8 +261,9 @@ Phase 5 is complete when:
 5. the README explains setup, data safety, and the limits of this unauthenticated
    portfolio service without making production or clinical-certification claims.
 
-The workflow is configured to run the demo. Its first successful Docker-enabled
-CI run confirms the final criterion; local Docker is needed only to run it on a
+All five criteria are confirmed by [GitHub Actions run #5 on commit
+`32fd7ef`](https://github.com/giovannimounir96/behavioral-health-documentation-validator/actions/runs/48162823468),
+including the Docker Compose demo. Local Docker is needed only to run it on a
 developer's computer.
 
 ## Phased development plan
@@ -302,7 +303,7 @@ dispositions as append-only events without changing deterministic results.
 
 Professional value: traceability, audit history, and human-review boundaries.
 
-### Phase 5 — portfolio packaging (CI verification pending)
+### Phase 5 — portfolio packaging (complete)
 
 Package the local API with Docker Compose, provide a synthetic end-to-end demo,
 run that demo in CI, and document privacy and deployment limitations. Dashboards,
